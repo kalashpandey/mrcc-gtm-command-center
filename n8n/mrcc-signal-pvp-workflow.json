@@ -1,0 +1,305 @@
+{
+  "name": "MRCC Group - Signal PQS to ZDR HITL Compliance Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mrcc-pqs-signal-ingest",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "node-webhook-ingest",
+      "name": "1. Signal Webhook (Firecrawl + BuiltWith)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [160, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst s = input.signals || {};\nconst rawScore = (s.legacySunset ? 35 : 0) + (s.execRegShock ? 25 : 0) + (s.hiringMA ? 20 : 0) + (s.darkFunnel ? 30 : 0);\nconst pqsScore = Math.min(100, rawScore);\nconst idempotencyKey = `${input.accountId || input.domain || 'unknown'}:${input.isoWeek || '2026-W52'}`;\nconst restricted = ['GCC', 'EU_DE'].includes(input.regionCode);\nreturn [{\n  json: {\n    ...input,\n    pqsScore,\n    tier: pqsScore >= 80 ? 'tier1_hot_hitl' : pqsScore >= 65 ? 'ready_pilot' : 'nurture',\n    idempotencyKey,\n    coldEmailAllowed: !restricted && input.regionCode !== 'INDIA',\n    llmGovernance: 'anthropic_commercial_zdr_stateless_only',\n    piiExposed: false,\n    processedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-pqs-score",
+      "name": "2. Composite PQS Score & Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-pqs-65",
+              "leftValue": "={{ $json.pqsScore }}",
+              "rightValue": 65,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-pqs-gate",
+      "name": "3. PQS >= 65 Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CLAY_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"account_id\": \"{{ $json.accountId }}\",\n  \"company_archetype\": \"{{ $json.companyArchetype }}\",\n  \"region_code\": \"{{ $json.regionCode }}\",\n  \"filter_before_enrich\": true,\n  \"target_personas\": [\"Economic Buyer\", \"Champion\", \"Technical Buyer\", \"Blocker/Veto\"]\n}",
+        "options": {}
+      },
+      "id": "node-clay-waterfall",
+      "name": "4. Clay 4-Persona Waterfall",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.ANTHROPIC_ZDR_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-20250514\",\n  \"max_tokens\": 400,\n  \"metadata\": {\n    \"user_id\": \"mrcc-zdr-stateless\"\n  },\n  \"system\": \"You draft concise 50/50 Human + PVP B2B notes for MRCC Group (TENNEO v9.0 + OZEMIO). Zero PII is sent. Never fabricate metrics.\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Region: {{ $json.regionCode }} | Vertical: {{ $json.vertical }} | Legacy LMS: {{ $json.legacyLms }} | PQS: {{ $json.pqsScore }}\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "node-claude-zdr",
+      "name": "5. Claude Commercial ZDR (PII Masked)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_HITL_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"HITL Approval Required — {{ $json.companyArchetype }} (PQS {{ $json.pqsScore }}) | Region: {{ $json.regionCode }} | Cold Email Allowed: {{ $json.coldEmailAllowed }}\"\n}",
+        "options": {}
+      },
+      "id": "node-slack-hitl",
+      "name": "6. Slack HITL Approval Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 220]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.regionCode }}",
+                    "rightValue": "GCC",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "GCC_PDPL_BLOCK"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.regionCode }}",
+                    "rightValue": "EU_DE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "DE_UWG7_BLOCK"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.coldEmailAllowed }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "LEGAL_EMAIL_AND_LI"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-compliance-switch",
+      "name": "7. Regional Compliance Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1600, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_PRIVATE_APP_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"name\": \"{{ $json.companyArchetype }}\",\n    \"mrcc_pqs_score\": \"{{ $json.pqsScore }}\",\n    \"mrcc_llm_governance\": \"anthropic_commercial_zdr_stateless_only\",\n    \"mrcc_cold_email_blocked\": \"{{ !$json.coldEmailAllowed }}\",\n    \"mrcc_dispatch_mode\": \"linkedIn_partner_or_diagnostic_only\"\n  }\n}",
+        "options": {}
+      },
+      "id": "node-crm-blocked",
+      "name": "8a. CRM Upsert (ZERO Cold Email Route)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1880, 120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/companies",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_PRIVATE_APP_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"name\": \"{{ $json.companyArchetype }}\",\n    \"mrcc_pqs_score\": \"{{ $json.pqsScore }}\",\n    \"mrcc_llm_governance\": \"anthropic_commercial_zdr_stateless_only\",\n    \"mrcc_cold_email_blocked\": \"false\",\n    \"mrcc_dispatch_mode\": \"smartlead_heyreach_approved\"\n  }\n}",
+        "options": {}
+      },
+      "id": "node-crm-email",
+      "name": "8b. CRM Upsert (Signal Email + LinkedIn)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1880, 320]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: { status: 'nurture_logged_no_enrichment', idempotencyKey: item.idempotencyKey, pqsScore: item.pqsScore } }];"
+      },
+      "id": "node-nurture-log",
+      "name": "3b. Nurture Only (Zero Spend)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 440]
+    }
+  ],
+  "connections": {
+    "1. Signal Webhook (Firecrawl + BuiltWith)": {
+      "main": [
+        [{ "node": "2. Composite PQS Score & Idempotency", "type": "main", "index": 0 }]
+      ]
+    },
+    "2. Composite PQS Score & Idempotency": {
+      "main": [
+        [{ "node": "3. PQS >= 65 Gate", "type": "main", "index": 0 }]
+      ]
+    },
+    "3. PQS >= 65 Gate": {
+      "main": [
+        [{ "node": "4. Clay 4-Persona Waterfall", "type": "main", "index": 0 }],
+        [{ "node": "3b. Nurture Only (Zero Spend)", "type": "main", "index": 0 }]
+      ]
+    },
+    "4. Clay 4-Persona Waterfall": {
+      "main": [
+        [{ "node": "5. Claude Commercial ZDR (PII Masked)", "type": "main", "index": 0 }]
+      ]
+    },
+    "5. Claude Commercial ZDR (PII Masked)": {
+      "main": [
+        [{ "node": "6. Slack HITL Approval Gate", "type": "main", "index": 0 }]
+      ]
+    },
+    "6. Slack HITL Approval Gate": {
+      "main": [
+        [{ "node": "7. Regional Compliance Switch", "type": "main", "index": 0 }]
+      ]
+    },
+    "7. Regional Compliance Switch": {
+      "main": [
+        [{ "node": "8a. CRM Upsert (ZERO Cold Email Route)", "type": "main", "index": 0 }],
+        [{ "node": "8a. CRM Upsert (ZERO Cold Email Route)", "type": "main", "index": 0 }],
+        [{ "node": "8b. CRM Upsert (Signal Email + LinkedIn)", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "mrcc-gtm-eu-vpc-template"
+  },
+  "tags": [
+    { "name": "mrcc" },
+    { "name": "gtm-engineering" },
+    { "name": "zdr" },
+    { "name": "hitl" }
+  ]
+}

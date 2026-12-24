@@ -1,0 +1,18 @@
+# Dependencies & builds
+node_modules/
+dist/
+.vite/
+
+# Env & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Vercel local cache
+.vercel/
