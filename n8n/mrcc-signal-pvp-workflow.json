@@ -1,0 +1,292 @@
+{
+  "name": "MRCC | Signal to PVP \u00b7 sandbox",
+  "nodes": [
+    {
+      "id": "5c8c49c8-4fa3-4e55-b4f5-7530dc4fcc81",
+      "name": "Signal webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mrcc-demo-signal",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "630fd3b6-04da-4be0-b8ce-98c1641321e8"
+    },
+    {
+      "id": "f74cc448-fb4e-4495-b9f9-603803ef6642",
+      "name": "PQS score \u226565",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        265,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b=$input.first().json.body;\nif (!b || !['USA','UK','EU France','EU Germany','GCC','India'].includes(b.region) || !/^PQS-[0-9]{2}$/.test(b.id)) return [];\nconst score=Math.min(100,['sunset','shock','hiring','intent'].reduce((s,k,i)=>s+(b[k]===true?[35,25,20,30][i]:0),0));\nif(score<65) return [];\nreturn [{json:{id:b.id,region:b.region,score,corporate:b.corporate===true && Number.isInteger(b.size) && b.size>=1000,notice:b.notice===true && b.roleRelevant===true}}];"
+      }
+    },
+    {
+      "id": "1f2bae7c-bc46-4c45-aadd-62fa0c3447df",
+      "name": "Clay waterfall (fixture)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        530,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r=$input.first().json;\nreturn [{json:{...r,roles:['Economic buyer','Champion','Technical buyer','Veto'],lookup:'roles only',pii_exposed:false}}];"
+      }
+    },
+    {
+      "id": "ab153131-a5ca-4528-8019-7d9907efa499",
+      "name": "Claude ZDR (fixture)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        795,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{json:{...$input.first().json,llm_governance:'anthropic_commercial_zdr_stateless_only',draft:'How are you protecting certification history during LMS changes? I can share a migration risk checklist for your team.'}}];"
+      }
+    },
+    {
+      "id": "860f978c-88d8-4f1b-b35b-d40a85ba6356",
+      "name": "Slack HITL approval",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1060,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_PRIVATE_TEST_CHANNEL"
+        },
+        "message": "={{ $json.id + \" | \" + $json.score + \" | \" + $json.region + \" | Review only: \" + $json.draft }}",
+        "responseType": "approval",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {}
+      },
+      "webhookId": "b7771d2a-7e9b-4333-b864-be5564732430"
+    },
+    {
+      "id": "aa1b91c9-1c4b-40d8-b41c-5793b8ff6537",
+      "name": "Fail closed on rejection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1325,
+        0
+      ],
+      "parameters": {
+        "jsCode": "if($input.first().json.data?.approved !== true) return [{json:{revision_required:true,dispatch_count:0}}];\nreturn [{json:{...$('Claude ZDR (fixture)').first().json,approved:true}}];"
+      }
+    },
+    {
+      "id": "bb218cfa-7902-43f3-98d3-fbe751bce632",
+      "name": "Regional compliance switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1590,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.approved !== true ? 2 : ($json.region === 'USA' || ($json.region === 'UK' && $json.corporate) || ($json.region === 'EU France' && $json.notice)) ? 0 : 1 }}"
+      }
+    },
+    {
+      "id": "84dd7cef-f5bc-47b6-871c-a57521331879",
+      "name": "Conditional email review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1855,
+        -160
+      ],
+      "parameters": {
+        "jsCode": "return [{json:{...$input.first().json,route:'Legal review required before email + LinkedIn'}}];"
+      }
+    },
+    {
+      "id": "cef34ff5-6fd2-48fa-b6d1-7467e63cd8c5",
+      "name": "Zero cold email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2120,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const a=$input.first().json;\nreturn [{json:{...a,route:({'EU Germany':'LinkedIn + inbound diagnostic',GCC:'LinkedIn Executive + SI partners',India:'Consent-first inbound'})[a.region] || 'Hold for legal review'}}];"
+      }
+    },
+    {
+      "id": "7ec1f7f5-58b0-470b-bab8-d3a07b4f05c0",
+      "name": "Revision log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2385,
+        300
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "8edbf508-f979-4bd0-bfa9-6c35ff662bb1",
+      "name": "HubSpot or Salesforce upsert (dry run)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2650,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const a=$input.first().json;\nif(a.approved!==true || !a.route) return [];\nreturn [{json:{externalId:a.id,operation:'UPSERT',route:a.route,score:a.score,region:a.region,dry_run:true,dispatch_count:0,reviewedAt:new Date().toISOString()}}];"
+      }
+    }
+  ],
+  "connections": {
+    "Signal webhook": {
+      "main": [
+        [
+          {
+            "node": "PQS score \u226565",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PQS score \u226565": {
+      "main": [
+        [
+          {
+            "node": "Clay waterfall (fixture)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clay waterfall (fixture)": {
+      "main": [
+        [
+          {
+            "node": "Claude ZDR (fixture)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude ZDR (fixture)": {
+      "main": [
+        [
+          {
+            "node": "Slack HITL approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack HITL approval": {
+      "main": [
+        [
+          {
+            "node": "Fail closed on rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fail closed on rejection": {
+      "main": [
+        [
+          {
+            "node": "Regional compliance switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regional compliance switch": {
+      "main": [
+        [
+          {
+            "node": "Conditional email review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Zero cold email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Revision log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conditional email review": {
+      "main": [
+        [
+          {
+            "node": "HubSpot or Salesforce upsert (dry run)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zero cold email": {
+      "main": [
+        [
+          {
+            "node": "HubSpot or Salesforce upsert (dry run)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none"
+  }
+}
